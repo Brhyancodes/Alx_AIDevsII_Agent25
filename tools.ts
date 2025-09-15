@@ -1,31 +1,234 @@
-import { tool } from "ai";
-import { simpleGit } from "simple-git";
 import { z } from "zod";
+import { tool } from "ai";
+import * as fs from "fs/promises";
+import * as path from "path";
+import { execSync } from "child_process";
 
-const excludeFiles = ["dist", "bun.lock"];
-
-const fileChange = z.object({
-  rootDir: z.string().min(1).describe("The root directory"),
-});
-
-type FileChange = z.infer<typeof fileChange>;
-
-async function getFileChangesInDirectory({ rootDir }: FileChange) {
-  const git = simpleGit(rootDir);
-  const summary = await git.diffSummary();
-  const diffs: { file: string; diff: string }[] = [];
-
-  for (const file of summary.files) {
-    if (excludeFiles.includes(file.file)) continue;
-    const diff = await git.diff(["--", file.file]);
-    diffs.push({ file: file.file, diff });
-  }
-
-  return diffs;
-}
-
+// Tool: Get file changes in a specified directory
 export const getFileChangesInDirectoryTool = tool({
-  description: "Gets the code changes made in given directory",
-  inputSchema: fileChange,
-  execute: getFileChangesInDirectory,
+  description: "Get file changes in a specified directory",
+  parameters: z.object({
+    rootDir: z.string().default(".").describe("The root directory of the project"),
+  }),
+  execute: async ({ rootDir = "." }) => {
+    try {
+      const resolvedPath = path.resolve(rootDir);
+
+      // Placeholder - replace with your actual implementation
+      const files = await fs.readdir(resolvedPath, { recursive: true });
+
+      return {
+        success: true,
+        files: files.filter(file => typeof file === "string"),
+        directory: resolvedPath,
+        message: `Found ${files.length} files in ${rootDir}`,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to read directory: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  },
 });
+
+// Tool: Generate commit messages
+export const generateCommitMessageTool = tool({
+  description: "Generate a conventional commit message based on code changes",
+  parameters: z.object({
+    changes: z.string().describe("Summary of the code changes"),
+    type: z
+      .enum(["feat", "fix", "docs", "style", "refactor", "test", "chore", "perf", "ci", "build"])
+      .default("feat")
+      .describe("Type of change"),
+    scope: z.string().optional().describe("Scope of the change (e.g., component, module)"),
+    breakingChange: z.boolean().default(false).describe("Whether this is a breaking change"),
+    description: z.string().optional().describe("Longer description of the changes"),
+  }),
+  execute: async ({ changes, type, scope, breakingChange, description }) => {
+    try {
+      let commitMessage = type;
+
+      if (scope) commitMessage += `(${scope})`;
+      if (breakingChange) commitMessage += "!";
+
+      commitMessage += `: ${changes}`;
+
+      if (description) commitMessage += `\n\n${description}`;
+      if (breakingChange) commitMessage += `\n\nBREAKING CHANGE: ${changes}`;
+
+      console.log("\n📝 Generated Commit Message:");
+      console.log("─".repeat(50));
+      console.log(commitMessage);
+      console.log("─".repeat(50));
+
+      try {
+        await fs.writeFile("commit-message.txt", commitMessage);
+        console.log("💾 Commit message saved to commit-message.txt");
+        console.log("💡 You can use: git commit -F commit-message.txt");
+      } catch {
+        console.log("⚠️  Could not save commit message to file");
+      }
+
+      return {
+        commitMessage,
+        success: true,
+        type,
+        scope,
+        breakingChange,
+        message: "Commit message generated successfully",
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to generate commit message: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  },
+});
+
+// Tool: Write reviews to markdown files
+export const writeReviewToMarkdownTool = tool({
+  description: "Write a code review to a markdown file with proper formatting",
+  parameters: z.object({
+    content: z.string().describe("The review content to write"),
+    filename: z.string().describe("The filename for the markdown file"),
+    directory: z.string().default(".").describe("Directory to save the file"),
+    includeMetadata: z.boolean().default(true).describe("Whether to include metadata header"),
+    projectName: z.string().optional().describe("Name of the project being reviewed"),
+  }),
+  execute: async ({ content, filename, directory = ".", includeMetadata, projectName }) => {
+    try {
+      const finalFilename = filename.endsWith(".md") ? filename : `${filename}.md`;
+      const filePath = path.join(directory, finalFilename);
+
+      let markdownContent = "";
+
+      if (includeMetadata) {
+        const now = new Date();
+        markdownContent += `# Code Review Report\n\n`;
+
+        if (projectName) markdownContent += `**Project:** ${projectName}\n`;
+
+        markdownContent += `**Date:** ${now.toLocaleDateString()}\n`;
+        markdownContent += `**Time:** ${now.toLocaleTimeString()}\n`;
+        markdownContent += `**Generated by:** Code Review Agent\n`;
+        markdownContent += `**Review ID:** ${now.getTime()}\n\n`;
+        markdownContent += `---\n\n`;
+      }
+
+      markdownContent += content;
+
+      markdownContent += `\n\n---\n\n`;
+      markdownContent += `*This review was automatically generated by the Code Review Agent on ${new Date().toLocaleString()}*\n`;
+
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(filePath, markdownContent, "utf-8");
+
+      const stats = await fs.stat(filePath);
+
+      console.log(`\n📄 Review saved successfully!`);
+      console.log(`📁 File path: ${filePath}`);
+      console.log(`📊 File size: ${stats.size} bytes`);
+      console.log(`📅 Created: ${stats.birthtime.toLocaleString()}`);
+
+      return {
+        success: true,
+        filePath,
+        filename: finalFilename,
+        fileSize: stats.size,
+        directory,
+        message: `Review successfully written to ${finalFilename}`,
+        createdAt: stats.birthtime.toISOString(),
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to write review to markdown: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  },
+});
+
+// Tool: Get git information
+export const getGitInfoTool = tool({
+  description: "Get comprehensive git information about the current repository",
+  parameters: z.object({
+    directory: z.string().default(".").describe("Directory path to check git info"),
+  }),
+  execute: async ({ directory = "." }) => {
+    try {
+      const cwd = path.resolve(directory);
+
+      try {
+        execSync("git rev-parse --git-dir", { cwd, stdio: "pipe" });
+      } catch {
+        return { success: false, error: "Not a git repository" };
+      }
+
+      const currentBranch = execSync("git branch --show-current", { cwd, encoding: "utf-8" }).trim();
+      const lastCommit = execSync('git log -1 --pretty=format:"%h - %s (%cr) <%an>"', { cwd, encoding: "utf-8" }).trim();
+      const status = execSync("git status --porcelain", { cwd, encoding: "utf-8" }).trim();
+
+      let remoteUrl = "";
+      try {
+        remoteUrl = execSync("git remote get-url origin", { cwd, encoding: "utf-8" }).trim();
+      } catch {
+        remoteUrl = "No remote configured";
+      }
+
+      const statusLines = status.split("\n").filter(line => line.trim());
+      const modifiedFiles = statusLines.length;
+
+      const changes = {
+        added: statusLines.filter(line => line.startsWith("A")).length,
+        modified: statusLines.filter(line => line.startsWith("M") || line.startsWith(" M")).length,
+        deleted: statusLines.filter(line => line.startsWith("D")).length,
+        renamed: statusLines.filter(line => line.startsWith("R")).length,
+        untracked: statusLines.filter(line => line.startsWith("??")).length,
+      };
+
+      const gitInfo = {
+        success: true,
+        currentBranch,
+        lastCommit,
+        modifiedFiles,
+        hasChanges: status.length > 0,
+        repository: directory,
+        remoteUrl,
+        changes,
+        statusLines,
+      };
+
+      console.log("\n📋 Git Repository Information:");
+      console.log(`🏠 Repository: ${directory}`);
+      console.log(`🌐 Remote: ${remoteUrl}`);
+      console.log(`🔀 Current Branch: ${currentBranch}`);
+      console.log(`📝 Last Commit: ${lastCommit}`);
+      console.log(`📊 Total Modified Files: ${modifiedFiles}`);
+
+      if (modifiedFiles > 0) {
+        console.log(`   📁 Added: ${changes.added}`);
+        console.log(`   ✏️  Modified: ${changes.modified}`);
+        console.log(`   🗑️  Deleted: ${changes.deleted}`);
+        console.log(`   🔄 Renamed: ${changes.renamed}`);
+        console.log(`   ❓ Untracked: ${changes.untracked}`);
+      }
+
+      return gitInfo;
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to get git info: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  },
+});
+
+// Export all tools for easy importing
+export const allTools = {
+  getFileChangesInDirectoryTool,
+  generateCommitMessageTool,
+  writeReviewToMarkdownTool,
+  getGitInfoTool,
+};
